@@ -1,0 +1,30 @@
+{
+  "name": "quill-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Quill - bi-directional AI writing assistant",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "quill-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start": "node dist/index.js",
+    "prepare": "npm run build"
+  },
+  "keywords": ["mcp", "quill", "writing", "ai", "annotations"],
+  "author": "Sam Zoloth",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "chokidar": "^5.0.0",
+    "uuid": "^13.0.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.17",
+    "@types/uuid": "^10.0.0",
+    "typescript": "^5.8.3"
+  }
+}
