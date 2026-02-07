@@ -1,30 +1,46 @@
 {
   "name": "quill-mcp",
-  "version": "1.0.0",
-  "description": "MCP server for Quill - bi-directional AI writing assistant",
+  "version": "1.1.0",
+  "description": "Quill CLI + MCP server — bi-directional AI writing assistant",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "quill-mcp": "dist/index.js"
+    "quill": "./dist/cli.js",
+    "quill-mcp": "./bin/quill-mcp.js"
   },
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "bin"
+  ],
   "scripts": {
     "build": "tsc",
-    "dev": "tsc --watch",
-    "start": "node dist/index.js",
+    "dev": "tsx src/cli.ts",
+    "start": "node dist/cli.js",
+    "mcp:serve": "node bin/quill-mcp.js",
+    "test": "node dist/cli.js status --json",
     "prepare": "npm run build"
   },
-  "keywords": ["mcp", "quill", "writing", "ai", "annotations"],
+  "keywords": ["mcp", "quill", "writing", "ai", "annotations", "cli"],
   "author": "Sam Zoloth",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
     "chokidar": "^5.0.0",
+    "commander": "^14.0.0",
     "uuid": "^13.0.0",
-    "zod": "^4.3.6"
+    "zod": "^4.3.6",
+    "zod-to-json-schema": "^3.24.5"
   },
   "devDependencies": {
     "@types/node": "^22.15.17",
     "@types/uuid": "^10.0.0",
     "typescript": "^5.8.3"
-  }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "postinstall": "chmod +x bin/* 2>/dev/null || true"
 }

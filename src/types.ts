@@ -74,11 +74,18 @@ export interface StateAnnotation {
   updatedAt: number;
 }
 
-// ── Agent response types (new: agent -> Quill) ──
+// ── Agent response types (agent -> Quill) ──
+
+export type AgentAction =
+  | "resolve"
+  | "clarify"
+  | "suggest"
+  | "reject"
+  | "acknowledge";
 
 export interface AgentAnnotationResponse {
   annotationId: string;
-  action: "resolve" | "clarify" | "suggest" | "reject";
+  action: AgentAction;
   message: string;
   /** If action is "suggest", this holds the replacement text */
   suggestedText?: string;
@@ -94,6 +101,22 @@ export interface AgentDocumentUpdate {
   timestamp: string;
 }
 
+// ── Thread types (bi-directional conversation on annotations) ──
+
+export type ThreadRole = "human" | "agent";
+
+export interface ThreadMessage {
+  id: string;
+  role: ThreadRole;
+  message: string;
+  timestamp: string;
+}
+
+export interface AnnotationThread {
+  annotationId: string;
+  messages: ThreadMessage[];
+}
+
 export interface AgentResponseFile {
   /** Version for forward compatibility */
   version: 1;
@@ -101,6 +124,8 @@ export interface AgentResponseFile {
   annotationResponses: AgentAnnotationResponse[];
   /** Full document updates from agent */
   documentUpdates: AgentDocumentUpdate[];
+  /** Threaded conversations on annotations */
+  threads: AnnotationThread[];
   /** Timestamp of last agent action */
   lastUpdated: string;
 }

@@ -17,6 +17,9 @@ import type {
   AgentResponseFile,
   AgentAnnotationResponse,
   AgentDocumentUpdate,
+  AnnotationThread,
+  ThreadMessage,
+  Annotation,
 } from "./types.js";
 
 const QUILL_DIR = join(homedir(), ".quill");
@@ -33,6 +36,15 @@ export class QuillStore {
   private cachedState: QuillState | null = null;
   private lastDocMtime = 0;
   private lastStateMtime = 0;
+
+  /** Snapshot of annotation IDs at last check — used to detect new annotations */
+  private knownAnnotationIds: Set<string> = new Set();
+
+  /** Pending waiters for new annotations (resolved when new ones arrive) */
+  private annotationWaiters: Array<{
+    resolve: (annotations: Annotation[]) => void;
+    reject: (err: Error) => void;
+  }> = [];
 
   async ensureDir(): Promise<void> {
     await mkdir(QUILL_DIR, { recursive: true });
@@ -89,14 +101,18 @@ export class QuillStore {
 
   private async loadOrCreateAgentResponses(): Promise<AgentResponseFile> {
     const existing = await this.getAgentResponses();
-    return (
-      existing ?? {
-        version: 1,
-        annotationResponses: [],
-        documentUpdates: [],
-        lastUpdated: new Date().toISOString(),
-      }
-    );
+    if (existing) {
+      // Upgrade old files missing threads array
+      if (!existing.threads) existing.threads = [];
+      return existing;
+    }
+    return {
+      version: 1,
+      annotationResponses: [],
+      documentUpdates: [],
+      threads: [],
+      lastUpdated: new Date().toISOString(),
+    };
   }
 
   async addAnnotationResponse(
@@ -201,6 +217,135 @@ export class QuillStore {
     return id;
   }
 
+  // ── Threaded conversations ──
+
+  async getThread(annotationId: string): Promise<AnnotationThread | null> {
+    const file = await this.getAgentResponses();
+    if (!file?.threads) return null;
+    return file.threads.find((t) => t.annotationId === annotationId) ?? null;
+  }
+
+  async addThreadMessage(
+    annotationId: string,
+    message: Omit<ThreadMessage, "id" | "timestamp">
+  ): Promise<string> {
+    await this.ensureDir();
+    const file = await this.loadOrCreateAgentResponses();
+
+    // Ensure threads array exists (upgrade old files)
+    if (!file.threads) file.threads = [];
+
+    let thread = file.threads.find((t) => t.annotationId === annotationId);
+    if (!thread) {
+      thread = { annotationId, messages: [] };
+      file.threads.push(thread);
+    }
+
+    const id = crypto.randomUUID();
+    thread.messages.push({
+      id,
+      role: message.role,
+      message: message.message,
+      timestamp: new Date().toISOString(),
+    });
+
+    file.lastUpdated = new Date().toISOString();
+    await writeFile(AGENT_RESPONSE_PATH, JSON.stringify(file, null, 2));
+    return id;
+  }
+
+  // ── Annotation change tracking ──
+
+  /**
+   * Snapshot current annotation IDs so we can detect new ones later.
+   * Called on startup and after each watch cycle completes.
+   */
+  async snapshotAnnotations(): Promise<void> {
+    const doc = await this.getDocument();
+    if (!doc) return;
+    this.knownAnnotationIds = new Set(doc.annotations.map((a) => a.id));
+  }
+
+  /**
+   * Block until new annotations appear in document.json.
+   * Returns the new annotations after collecting a batch.
+   *
+   * @param timeoutMs — max time to wait before giving up (default 120s)
+   * @param batchWindowMs — after first new annotation, wait this long for more (default 5s)
+   */
+  async waitForAnnotations(
+    timeoutMs = 120_000,
+    batchWindowMs = 5_000
+  ): Promise<Annotation[]> {
+    // Take a fresh snapshot before waiting
+    await this.snapshotAnnotations();
+
+    return new Promise<Annotation[]>((resolve, reject) => {
+      const waiter = { resolve, reject };
+      this.annotationWaiters.push(waiter);
+
+      // Timeout cleanup
+      const timer = setTimeout(() => {
+        this.annotationWaiters = this.annotationWaiters.filter(
+          (w) => w !== waiter
+        );
+        resolve([]); // Return empty on timeout, don't reject
+      }, timeoutMs);
+
+      // Store the timer and batch window on the waiter for the change handler
+      (waiter as any)._timer = timer;
+      (waiter as any)._batchWindowMs = batchWindowMs;
+    });
+  }
+
+  /**
+   * Called by the file watcher when document.json changes.
+   * Checks for new annotations and resolves any pending waiters.
+   */
+  private async checkForNewAnnotations(): Promise<void> {
+    if (this.annotationWaiters.length === 0) return;
+
+    const doc = await this.getDocument();
+    if (!doc) return;
+
+    const currentIds = new Set(doc.annotations.map((a) => a.id));
+    const newAnnotations = doc.annotations.filter(
+      (a) => !this.knownAnnotationIds.has(a.id)
+    );
+
+    if (newAnnotations.length === 0) return;
+
+    // New annotations detected — wait for batch window, then resolve
+    const waiters = [...this.annotationWaiters];
+    this.annotationWaiters = [];
+
+    // Use the batch window from the first waiter
+    const batchWindowMs = (waiters[0] as any)?._batchWindowMs ?? 5_000;
+
+    setTimeout(async () => {
+      // Re-read to collect any annotations added during the batch window
+      this.cachedDocument = null;
+      const freshDoc = await this.getDocument();
+      const allNew = freshDoc
+        ? freshDoc.annotations.filter(
+            (a) => !this.knownAnnotationIds.has(a.id)
+          )
+        : newAnnotations;
+
+      // Update snapshot
+      if (freshDoc) {
+        this.knownAnnotationIds = new Set(
+          freshDoc.annotations.map((a) => a.id)
+        );
+      }
+
+      for (const waiter of waiters) {
+        clearTimeout((waiter as any)._timer);
+        waiter.resolve(allNew);
+      }
+    }, batchWindowMs);
+  }
+
   // ── File watching ──
 
   startWatching(): void {
@@ -218,15 +363,34 @@ export class QuillStore {
       if (event === "document") this.cachedDocument = null;
       if (event === "state") this.cachedState = null;
 
+      // Check for new annotations to resolve any pending watchers
+      if (event === "document") {
+        this.checkForNewAnnotations().catch((err) => {
+          process.stderr.write(
+            `[quill-mcp] Error checking annotations: ${err}\n`
+          );
+        });
+      }
+
       for (const cb of this.changeCallbacks) {
         cb(event);
       }
     });
+
+    // Take initial snapshot of known annotations
+    this.snapshotAnnotations().catch(() => {});
   }
 
   stopWatching(): void {
     this.watcher?.close();
     this.watcher = null;
+
+    // Reject any pending waiters
+    for (const waiter of this.annotationWaiters) {
+      clearTimeout((waiter as any)._timer);
+      waiter.resolve([]);
+    }
+    this.annotationWaiters = [];
   }
 
   onChange(callback: ChangeCallback): () => void {
